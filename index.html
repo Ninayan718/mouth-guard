@@ -192,7 +192,7 @@ padding:10px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity
   <div class="sub">用大白话写就行,比如「一杯全糖奶茶、一小包薯片、两个苹果」。它自己拆开、配热量、判红黄绿。</div>
   <div class="card" style="margin-top:14px">
     <textarea id="diaryText" placeholder="一行写完今天吃的东西,用顿号或逗号分开&#10;比如:一杯全糖奶茶、薯片一小包、白煮蛋一个、苹果" style="width:100%;min-height:96px;border:1px solid var(--line);background:var(--card);color:var(--tx);border-radius:10px;padding:11px 12px;font-size:15px;font-family:inherit;resize:vertical"></textarea>
-    <div class="tiny" style="margin-top:8px">识别不出来的会列在下面,点一下选个类型就行 —— 不认识也不会把它丢掉。</div>
+    <div class="tiny" style="margin-top:8px">热量是按常见份量粗估的(比如「一杯奶茶」≈350kcal),只用来看量级。包装上算得出精确值的,记完点条目旁的「改」填进去。识别不出来的会列在下面,点一下选类型。</div>
     <button class="btn pri" style="margin-top:10px" onclick="parseDiary()">记下并分析</button>
   </div>
   <div id="diaryUnknown" style="display:none"></div>
@@ -264,6 +264,12 @@ padding:10px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity
     <h2>近 7 天,每天吃了几次</h2>
     <div id="dayBars"></div>
     <div class="tiny" style="margin-top:8px">看趋势,不看单天。哪几天特别多,回想一下那天发生了什么。</div>
+  </div>
+  <div class="card">
+    <div class="row"><h2 style="margin-bottom:0">近 7 天,日记记了多少卡</h2>
+      <span class="tiny" id="kcalAvg">—</span></div>
+    <div id="kcalBars" style="margin-top:10px"></div>
+    <div class="tiny" style="margin-top:8px">这是日记里记下的零食/加餐热量,不是全天总摄入(正餐没记)。看的是下降趋势,别当精确账本。</div>
   </div>
   <div class="card">
     <h2>破功集中在哪个时段</h2>
@@ -1032,16 +1038,23 @@ function parseDiaryText(text){
   });
   return {items:items,unknown:unknown};
 }
+// 某天日记里记下的热量合计(不是全天摄入)
+function dayKcal(k){
+  var l=(S.meals&&S.meals[k])||[];
+  return l.reduce(function(s,x){return s+(x.calc||x.k||0)},0);
+}
 // 健康度分析:纯函数,输入当天条目,输出等级+依据+建议
 function analyzeMeals(items){
   if(!items.length)return {score:null,level:'empty',title:'还没记录',detail:'',advice:''};
-  var g={g:0,y:0,r:0},total=0,redNames=[];
+  var g={g:0,y:0,r:0},total=0,redNames=[],exact=0;
   items.forEach(function(x){
     g[x.g]=(g[x.g]||0)+1; total+=x.calc||x.k||0;
+    if(x.exact)exact++;
     if(x.g==='r')redNames.push(x.n);
   });
   var n=items.length,redRatio=g.r/n;
   var grade = (g.r>=2)?'bad':((g.r===1||g.y>=2)?'mid':'good');
+  var prec=exact===n?'全部精确':(exact?'其中 '+exact+' 样是精确值':'热量按常见份量粗估,点「改」可填精确值');
   var detail='今天记了 '+n+' 样,约 '+total+' kcal:绿灯 '+g.g+' 样 / 黄灯 '+g.y+' 样 / 红灯 '+g.r+' 样。';
   var title,advice;
   if(grade==='bad'){
@@ -1054,7 +1067,7 @@ function analyzeMeals(items){
     title='今天吃得很稳';
     advice='几乎都是绿灯食物。保持这个节奏,偶尔吃顿红灯也不用有负担。';
   }
-  return {score:Math.round((1-redRatio)*100),level:grade,title:title,detail:detail,advice:advice,g:g,total:total};
+  return {score:Math.round((1-redRatio)*100),level:grade,title:title,detail:detail,advice:advice,g:g,total:total,precision:prec};
 }
 
 function todayMeals(){var k=dkey(Date.now());if(!S.meals[k])S.meals[k]=[];return S.meals[k]}
@@ -1102,6 +1115,17 @@ function delMeal(i){
   var list=todayMeals();if(i<0||i>=list.length)return;
   list.splice(i,1);save();renderDiary();toast('已删掉');
 }
+// 手动校正热量:包装营养表算出的值填这里,标为精确
+function editMeal(i){
+  var list=todayMeals();if(i<0||i>=list.length)return;
+  var x=list[i];
+  var v=prompt('「'+x.n+'」这一份多少 kcal?\n包装营养成分表算出来的最准。',String(x.calc||x.k));
+  if(v===null)return;
+  var n=parseFloat(v);
+  if(isNaN(n)||n<0||n>5000){toast('填 0–5000 之间的数字');return}
+  x.calc=Math.round(n);x.k=Math.round(n);x.qty=1;x.exact=true;
+  save();renderDiary();toast('已改成精确值');
+}
 // 生成给大模型的分析请求文本(纯整理,不调用任何API)
 function buildAIText(){
   var list=todayMeals(),a=analyzeMeals(list);
@@ -1146,6 +1170,7 @@ function renderDiary(){
        '<span class="tiny" style="color:'+col+'">'+a.score+' 分</span></div>'+
        '<div style="font-size:15px;font-weight:600;color:'+col+';margin-top:8px">'+a.title+'</div>'+
        '<div class="sub" style="margin-top:6px">'+a.detail+'</div>'+
+       '<div class="tiny" style="margin-top:6px;color:var(--tx3)">'+a.precision+'</div>'+
        '<div class="tiny" style="margin-top:10px;color:var(--tx2)">'+a.advice+'</div></div>';
   }
   // 条目列表
@@ -1153,9 +1178,11 @@ function renderDiary(){
     h+='<div class="card"><h2>今天记的 '+list.length+' 样</h2>';
     list.forEach(function(x,i){
       var c=x.g==='r'?'var(--warn)':(x.g==='y'?'var(--amber)':'var(--ac)');
+      var est=(x.exact?'精确':'估算');
       h+='<div class="srow"><div style="flex:1"><span style="color:'+c+'">●</span> '+x.n+
-         (x.qty!==1?' ×'+x.qty:'')+'<div class="tiny">'+(x.raw||x.src||'')+'</div></div>'+
+         (x.qty!==1?' ×'+x.qty:'')+'<div class="tiny">'+(x.raw||x.src||'')+' · '+est+'</div></div>'+
          '<div class="kc" style="color:'+c+'">'+(x.calc||x.k)+' kcal</div>'+
+         '<button onclick="editMeal('+i+')" style="color:var(--ac)">改</button>'+
          '<button onclick="delMeal('+i+')">删</button></div>';
     });
     h+='</div>';
@@ -1209,6 +1236,18 @@ function renderStats(){
   document.getElementById('dayBars').innerHTML=days.map(function(d){
     return '<div class="hb"><div class="lb">'+d.k.slice(5)+'</div><div class="tr"><i style="width:'+(d.n/dmx*100)+'%"></i></div><div class="vv">'+d.n+'</div></div>';
   }).join('');
+
+  // 近7天日记热量(不是全天摄入)
+  var kcalDays=[];
+  for(var j=6;j>=0;j--){var kk=dkey(Date.now()-j*864e5);kcalDays.push({k:kk,v:dayKcal(kk)})}
+  var kmx=Math.max(1,Math.max.apply(null,kcalDays.map(function(d){return d.v})));
+  document.getElementById('kcalBars').innerHTML=kcalDays.map(function(d){
+    return '<div class="hb"><div class="lb">'+d.k.slice(5)+'</div><div class="tr"><i style="width:'+(d.v/kmx*100)+'%"></i></div><div class="vv">'+d.v+'</div></div>';
+  }).join('');
+  var withData=kcalDays.filter(function(d){return d.v>0});
+  document.getElementById('kcalAvg').textContent=withData.length
+    ? '日均 '+Math.round(withData.reduce(function(s,d){return s+d.v},0)/withData.length)+' kcal'
+    : '还没记录';
 
   var cnt={};SLOTS.forEach(function(s){cnt[s[0]]=0});
   eat.forEach(function(e){cnt[e.slot||slotOf(e.ts)]=(cnt[e.slot||slotOf(e.ts)]||0)+1});
