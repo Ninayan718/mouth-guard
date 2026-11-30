@@ -715,7 +715,7 @@ function saveSettings(){
 var AI_CFG={
   modelscope:{name:'魔搭',url:'https://api-inference.modelscope.cn/v1/chat/completions',
     model:'Qwen/Qwen3.5-35B-A3B',
-    guide:'免费。去 modelscope.cn/my/myaccesstoken 拿 SDK Token(需绑定阿里云账号并实名认证);每日调用有额度限制,动态。'},
+    guide:'免费。去 modelscope.cn/my/myaccesstoken 页面,复制「SDK Token」那一栏(通常 ms- 开头,不是 API Key/ Access Token 其它字段);需先绑定阿里云账号并实名认证。每日额度动态。'},
   deepseek:{name:'DeepSeek',url:'https://api.deepseek.com/chat/completions',
     model:'deepseek-flash',
     guide:'按量付费。去 platform.deepseek.com → API Keys 创建并复制(只显示一次);余额不足需充值。'}
@@ -728,6 +728,8 @@ function maskKey(v){return v?v.slice(0,6)+'…'+v.slice(-4):'无'}
 function aiErrorText(status){
   var n=aiProvider()==='modelscope'?'魔搭':'DeepSeek';
   if(status===401)return 'Key 不正确或已失效,去'+n+'控制台重新复制';
+  if(status===403&&aiProvider()==='modelscope')return '账号未开通:魔搭需先绑定阿里云账号并完成实名认证,再去 myaccesstoken 拿 SDK Token';
+  if(status===403)return '没有权限访问,检查 Key 是否有效';
   if(status===402)return '余额不足/额度用完,去'+n+'控制台查看';
   if(status===429)return '调用太频繁或今日额度用完,等一会儿或明天再试';
   if(status>=500)return n+'服务暂时不可用,稍后重试';
@@ -751,15 +753,28 @@ function saveAiKey(){
   S.settings.aiKeys[aiProvider()]=v; save();
   renderAiSettings();toast(v?aiCfg().name+' Key 已保存':'Key 已清空');
 }
+function aiHttpError(r){
+  return r.text().then(function(t){
+    var msg='';
+    try{var j=JSON.parse(t);msg=(j.error&&j.error.message)||j.message||''}catch(e){msg=t.slice(0,200)}
+    var err=new Error('HTTP '+r.status+(msg?' · '+msg:''));
+    err.status=r.status;err.serverMsg=msg;return err;
+  });
+}
+function aiFailText(e){
+  var code=e&&e.status;
+  if(code)return aiErrorText(code)+' · 服务端:'+(e.serverMsg||'');
+  return '网络错误:'+((e&&e.message)||'无法连接')+'。检查网络,或换个网络再试';
+}
 function testAiKey(){
   var k=aiKey();
   if(!k){toast('先填 Key 并保存');return}
   var tip=document.getElementById('aiKeyTip');tip.textContent='正在测试…';
   fetch(aiCfg().url,{method:'POST',headers:aiHeaders(),
     body:JSON.stringify({model:aiCfg().model,messages:[{role:'user',content:'回复OK两个字'}],stream:false,max_tokens:10})})
-  .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
+  .then(function(r){if(!r.ok)return aiHttpError(r).then(function(err){throw err});return r.json()})
   .then(function(j){tip.textContent='连接成功 ✓ 模型:'+((j.model)||aiCfg().model)})
-  .catch(function(e){tip.textContent='失败:'+(aiErrorText(parseInt((e.message||'').replace(/\D/g,''),10))||e.message||'网络错误')});
+  .catch(function(e){tip.textContent='失败:'+aiFailText(e)});
 }
 function exportData(){
   var copy=JSON.parse(JSON.stringify(S));
@@ -1243,7 +1258,7 @@ function aiAnalyze(){
   fetch(aiCfg().url,{method:'POST',headers:aiHeaders(),
     body:JSON.stringify({model:aiCfg().model,messages:[{role:'user',content:buildAIPrompt(list)}],stream:false,max_tokens:600})})
   .then(function(r){
-    if(!r.ok)return r.text().then(function(t){throw new Error('HTTP '+r.status+' '+t.slice(0,120))});
+    if(!r.ok)return aiHttpError(r).then(function(err){throw err});
     return r.json();
   })
   .then(function(j){
@@ -1273,9 +1288,7 @@ function aiAnalyze(){
     toast('AI 分析完成');
   })
   .catch(function(e){
-    var m=(e&&e.message)||'';
-    var statusCode=parseInt((m.match(/HTTP (\d+)/)||[])[1],10);
-    status.innerHTML='<span style="color:var(--warn)">AI 分析失败:'+(statusCode?aiErrorText(statusCode):(m.slice(0,80)||'网络错误或 Key 无效'))+'</span>';
+    status.innerHTML='<span style="color:var(--warn)">AI 分析失败:'+aiFailText(e)+'</span>';
   })
   .then(function(){btn.disabled=false;btn.textContent='AI 分析今天吃的 →'});
 }
