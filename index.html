@@ -168,13 +168,6 @@ padding:10px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity
 
   <div class="card" style="margin-top:14px" id="recent"></div>
 
-  <div class="card" style="margin-top:14px">
-    <h2>买之前能看到提醒吗</h2>
-    <div class="sub" style="margin:6px 0 12px">网页没法在你掏手机付款时弹窗,这一步得靠手机系统。点下面照着设一次,以后自动提醒,不用你记着。</div>
-    <button class="btn pri" style="margin-bottom:8px" onclick="location.href='guide.html'">设「付款前提醒」(系统级)</button>
-    <button class="btn ghost" onclick="location.href='wallpaper.html'">做一张锁屏壁纸</button>
-  </div>
-
   <button class="btn" style="margin-top:4px" onclick="go('tools')">当场想拦一下 →</button>
 </div>
 
@@ -204,6 +197,8 @@ padding:10px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity
   </div>
   <div id="diaryUnknown" style="display:none"></div>
   <div id="diaryResult"></div>
+  <button class="btn" style="margin-top:10px" onclick="copyForAI()">复制给 AI 做深度分析 →</button>
+  <div class="tiny" style="margin-top:8px">网页里没有真正的大模型,本地判断只是规则。点这个会复制一段整理好的文字,粘到任意 AI 对话(比如这个 App 的对话里)就能拿到真分析。</div>
   <button class="btn ghost" style="margin-top:14px" onclick="navTo('home')">回到首页</button>
 </div>
 
@@ -410,6 +405,7 @@ function load(){
   if(!S.events)S.events=[]; if(!S.best)S.best=0;
   if(!S.days||typeof S.days!=='object')S.days={};
   if(!S.meals||typeof S.meals!=='object')S.meals={};
+  if(!S.learned||typeof S.learned!=='object')S.learned={};  // 用户认领过的食物 -> 类型索引
 }
 function save(){ try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){} }
 
@@ -981,7 +977,13 @@ var DIARY_EXTRA=[
 function shortGrade(f){var g=buyGrade(f);return g==='green'?'g':(g==='yellow'?'y':'r')}
 function diaryDict(){
   var d={};
-  DIARY_EXTRA.forEach(function(x){d[x.key]=x});
+  // 用户手动认领过的词优先,下次自动识别成同一个类型
+  Object.keys(S.learned||{}).forEach(function(k){
+    var idx=S.learned[k],e=(typeof idx==='number'&&idx>=0&&idx<EST.length)?EST[idx]:null;
+    if(e&&k)d[k]={key:k,n:k,k:e.k[1]||e.k[0],sugar:e.sugar,nutri:e.nutri,cat:e.cat,
+                   g:shortGrade({k:e.k[1]||e.k[0],sugar:e.sugar,nutri:e.nutri}),learned:true};
+  });
+  DIARY_EXTRA.forEach(function(x){if(!d[x.key])d[x.key]=x});
   FOODS.forEach(function(f){
     var short=f.n.replace(/\(.*?\)/g,'').replace(/\s+/g,'');
     if(short&&!d[short])d[short]={key:short,n:f.n,k:f.k,sugar:!!f.sugar,nutri:f.nutri||0,cat:f.cat||'snack',g:shortGrade(f)};
@@ -1006,18 +1008,24 @@ function diaryQty(seg){
 function parseDiaryText(text){
   var dict=diaryDict();
   var keys=Object.keys(dict).sort(function(a,b){return b.length-a.length});
-  var segs=(text||'').split(/[、,，;；\n\r]+|\s+(?=[一两二三四五六半\d]|[^\s])/).map(function(s){return s.trim()}).filter(Boolean);
+  var segs=(text||'').split(/[、,，;；\n\r]+|(?:和|还有|跟|加上|以及)|\s+(?=[一两二三四五六半\d]|[^\s])/)
+    .map(function(s){return s.trim()}).filter(Boolean);
   var items=[],unknown=[];
   segs.forEach(function(seg){
+    // 去掉"中午吃了/下午喝了/晚上又吃了/早饭是"这类前缀,只留食物本体
+    var clean=seg.replace(/^(早上|中午|下午|晚上|夜里|睡前|早餐|午餐|晚餐|早饭|午饭|晚饭|夜宵)?\s*(又|再)?\s*(吃|喝|点|买|来)?\s*(了|的是|是)?\s*/,'');
+    if(!clean)clean=seg;
+    // 否定词:明确说没吃/不吃的,不计入
+    if(/^(没|没吃|不吃|没喝|不喝|没买|没点)/.test(clean))return;
     var hit=null;
-    for(var i=0;i<keys.length;i++){if(seg.indexOf(keys[i])>-1){hit=dict[keys[i]];break}}
-    if(!hit){unknown.push(seg);return}
-    var q=diaryQty(seg);
+    for(var i=0;i<keys.length;i++){if(clean.indexOf(keys[i])>-1){hit=dict[keys[i]];break}}
+    if(!hit){unknown.push(clean);return}
+    var q=diaryQty(clean);
     // 命中的名字若自带份量词(如"薯片一小包"本身已是160kcal小包),不再乘数量,避免双重折扣
     if(/小包|小份|一大包|大包|大份/.test(hit.n))q=1;
-    // 无糖/零度修饰:把含糖饮料降成无糖版(仅当关键词命中"奶茶/可乐"且原判红/黄)
+    // 无糖/零度修饰:把含糖饮料降成无糖版
     var sugar=hit.sugar,nutri=hit.nutri,k=hit.k,g=hit.g,n=hit.n;
-    if(/无糖|零度|代糖/.test(seg)&&hit.cat==='drink'&&hit.sugar){
+    if(/无糖|零度|代糖/.test(clean)&&hit.cat==='drink'&&hit.sugar){
       sugar=false;nutri=1;k=15;g='g';n='无糖版';
     }
     items.push({n:n,k:k,qty:q,calc:Math.round(k*q),g:g,sugar:sugar,nutri:nutri,cat:hit.cat,raw:seg});
@@ -1080,17 +1088,50 @@ function parseDiary(){
 }
 function resolveUnknown(i,raw){
   var sel=document.getElementById('unk'+i);if(!sel)return;
-  var idx=parseInt(sel.value,10),e=EST[idx]||EST[0],k=e.k[1]||e.k[0];
+  var idx=parseInt(sel.value,10); if(isNaN(idx)||idx<0||idx>=EST.length)idx=0;
+  var e=EST[idx],k=e.k[1]||e.k[0];
   var g=shortGrade({k:k,sugar:e.sugar,nutri:e.nutri});
   todayMeals().push({ts:Date.now(),n:raw,k:k,qty:1,calc:k,g:g,sugar:e.sugar,nutri:e.nutri,cat:e.cat,raw:raw,src:'manual'});
+  S.learned[raw]=idx;   // 记住这个说法,下次自动识别
   save(); renderDiary();
   document.getElementById('diaryUnknown').style.display='none';
   document.getElementById('diaryUnknown').innerHTML='';
-  toast('已按「'+e.t+'」加上');
+  toast('已按「'+e.t+'」加上,下次认得');
 }
 function delMeal(i){
   var list=todayMeals();if(i<0||i>=list.length)return;
   list.splice(i,1);save();renderDiary();toast('已删掉');
+}
+// 生成给大模型的分析请求文本(纯整理,不调用任何API)
+function buildAIText(){
+  var list=todayMeals(),a=analyzeMeals(list);
+  if(!list.length)return '';
+  var lines=list.map(function(x,i){
+    return (i+1)+'. '+x.n+'：约'+(x.calc||x.k)+' kcal'+(x.qty!==1?'（'+x.qty+'份）':'')+
+      '［'+(x.g==='r'?'红灯':(x.g==='y'?'黄灯':'绿灯'))+'］'+(x.raw?'（原话：'+x.raw+'）':'');
+  });
+  var total=a.total||list.reduce(function(s,x){return s+(x.calc||x.k)},0);
+  return '请帮我分析下面这一天的饮食，我在减脂，目标是戒零食奶茶。请指出：\n'+
+    '1）哪个选择代价最大、为什么；2）有没有隐藏的糖/油/高钠；3）明天具体改一处；4）如果我很想吃零食，给一个降级替代。\n'+
+    '请直接说结论，别讲大道理。\n\n'+
+    '【日期】'+dkey(Date.now())+'\n'+
+    '【体重】'+S.settings.weightKg+' kg（用于估算消耗）\n'+
+    '【今天吃的】\n'+lines.join('\n')+'\n'+
+    '【合计】约 '+total+' kcal\n'+
+    '【我的工具给的本地判断】'+a.title+'；'+a.detail+'\n';
+}
+function copyForAI(){
+  var t=buildAIText();
+  if(!t){toast('先记点今天吃的东西');return}
+  function fallback(){
+    var ta=document.createElement('textarea');ta.value=t;
+    ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);
+    ta.select();try{document.execCommand('copy');toast('已复制,粘到 AI 对话即可')}catch(e){toast('复制失败,请手动选择文字')}
+    document.body.removeChild(ta);
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(t).then(function(){toast('已复制,粘到 AI 对话即可')},fallback);
+  }else fallback();
 }
 function renderDiary(){
   var list=todayMeals(),a=analyzeMeals(list);
@@ -1210,10 +1251,10 @@ var NAV='<div class="nav"><button class="nb nb-home on" onclick="navTo(\'home\')
   '<button class="nb nb-diary" onclick="navTo(\'diary\')">日记</button>'+
   '<button class="nb nb-list" onclick="navTo(\'list\')">清单</button>'+
   '<button class="nb nb-stats" onclick="navTo(\'stats\')">复盘</button></div>';
-document.getElementById('v-home').insertAdjacentHTML('beforeend',NAV);
-document.querySelector('#v-stats h1').insertAdjacentHTML('afterend',NAV);
-document.querySelector('#v-list h1').insertAdjacentHTML('afterend',NAV);
-document.querySelector('#v-diary h1').insertAdjacentHTML('afterend',NAV);
+document.getElementById('v-home').insertAdjacentHTML('afterbegin',NAV);
+document.querySelector('#v-stats h1').insertAdjacentHTML('beforebegin',NAV);
+document.querySelector('#v-list h1').insertAdjacentHTML('beforebegin',NAV);
+document.querySelector('#v-diary h1').insertAdjacentHTML('beforebegin',NAV);
 document.getElementById('v-result').insertAdjacentHTML('beforeend',
   '<button class="btn ghost" style="margin-top:14px" onclick="go(\'home\')">返回首页</button>');
 function navTo(v){
