@@ -150,7 +150,8 @@ padding:10px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity
   </div>
   <div id="checkResult"></div>
 
-  <button class="btn" style="margin-top:14px" onclick="navTo('list')">减肥能吃哪些?打开清单 →</button>
+  <button class="btn pri" style="margin-top:14px" onclick="navTo('diary')">今天吃了什么?写一句帮我分析 →</button>
+  <button class="btn" style="margin-top:10px" onclick="navTo('list')">减肥能吃哪些?打开清单 →</button>
 
   <div class="card" style="margin-top:14px">
     <h2>今天吃了几次</h2>
@@ -190,6 +191,19 @@ padding:10px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity
   <div class="sub">点开就看,不用填任何东西。买之前照着对一下:绿灯放心拿,黄灯少拿点,红灯放回货架。</div>
   <div class="tiny" style="margin-top:10px">按常见份量的热量和营养排的,不用记数字 —— 记住颜色就行。点任意一样能看详细判断。</div>
   <div id="listBody" style="margin-top:14px"></div>
+  <button class="btn ghost" style="margin-top:14px" onclick="navTo('home')">回到首页</button>
+</div>
+
+<div id="v-diary" class="view">
+  <h1 style="margin-bottom:4px">今天吃了什么</h1>
+  <div class="sub">用大白话写就行,比如「一杯全糖奶茶、一小包薯片、两个苹果」。它自己拆开、配热量、判红黄绿。</div>
+  <div class="card" style="margin-top:14px">
+    <textarea id="diaryText" placeholder="一行写完今天吃的东西,用顿号或逗号分开&#10;比如:一杯全糖奶茶、薯片一小包、白煮蛋一个、苹果" style="width:100%;min-height:96px;border:1px solid var(--line);background:var(--card);color:var(--tx);border-radius:10px;padding:11px 12px;font-size:15px;font-family:inherit;resize:vertical"></textarea>
+    <div class="tiny" style="margin-top:8px">识别不出来的会列在下面,点一下选个类型就行 —— 不认识也不会把它丢掉。</div>
+    <button class="btn pri" style="margin-top:10px" onclick="parseDiary()">记下并分析</button>
+  </div>
+  <div id="diaryUnknown" style="display:none"></div>
+  <div id="diaryResult"></div>
   <button class="btn ghost" style="margin-top:14px" onclick="navTo('home')">回到首页</button>
 </div>
 
@@ -395,6 +409,7 @@ function load(){
   S.settings=Object.assign({},DEF,S.settings||{});
   if(!S.events)S.events=[]; if(!S.best)S.best=0;
   if(!S.days||typeof S.days!=='object')S.days={};
+  if(!S.meals||typeof S.meals!=='object')S.meals={};
 }
 function save(){ try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){} }
 
@@ -913,6 +928,200 @@ function renderCheck(){
   scrollResult();
 }
 
+// ===== 饮食日记:本地文字解析(非云端AI,靠词典匹配) =====
+// 词典:关键词 -> 食物。按长度降序匹配,长的优先(如"全糖奶茶"先于"奶茶")
+var DIARY_EXTRA=[
+ {key:'全糖奶茶',n:'全糖奶茶',k:350,sugar:true,nutri:0,cat:'drink',g:'r'},
+ {key:'少糖奶茶',n:'少糖奶茶',k:260,sugar:true,nutri:0,cat:'drink',g:'y'},
+ {key:'半糖奶茶',n:'少糖奶茶',k:260,sugar:true,nutri:0,cat:'drink',g:'y'},
+ {key:'无糖奶茶',n:'无糖/纯茶',k:30,sugar:false,nutri:1,cat:'drink',g:'g'},
+ {key:'纯茶',n:'无糖/纯茶',k:30,sugar:false,nutri:1,cat:'drink',g:'g'},
+ {key:'美式',n:'美式咖啡',k:15,sugar:false,nutri:1,cat:'drink',g:'g'},
+ {key:'黑咖啡',n:'美式咖啡',k:15,sugar:false,nutri:1,cat:'drink',g:'g'},
+ {key:'零度可乐',n:'零度可乐',k:5,sugar:false,nutri:0,cat:'drink',g:'g'},
+ {key:'无糖可乐',n:'零度可乐',k:5,sugar:false,nutri:0,cat:'drink',g:'g'},
+ {key:'白煮蛋',n:'白煮蛋',k:70,sugar:false,nutri:2,cat:'snack',g:'g'},
+ {key:'鸡蛋',n:'白煮蛋',k:70,sugar:false,nutri:2,cat:'snack',g:'g'},
+ {key:'茶叶蛋',n:'茶叶蛋',k:70,sugar:false,nutri:2,cat:'snack',g:'g'},
+ {key:'牛奶',n:'纯牛奶',k:110,sugar:false,nutri:2,cat:'drink',g:'g'},
+ {key:'黄瓜',n:'黄瓜',k:30,sugar:false,nutri:3,cat:'fruit',g:'g'},
+ {key:'番茄',n:'小番茄',k:30,sugar:false,nutri:3,cat:'fruit',g:'g'},
+ {key:'小番茄',n:'小番茄',k:30,sugar:false,nutri:3,cat:'fruit',g:'g'},
+ {key:'鸡胸肉',n:'鸡胸肉',k:120,sugar:false,nutri:2,cat:'meal',g:'g'},
+ {key:'红薯',n:'红薯',k:180,sugar:false,nutri:1,cat:'meal',g:'y'},
+ {key:'玉米',n:'玉米',k:180,sugar:false,nutri:1,cat:'meal',g:'y'},
+ {key:'米饭',n:'米饭',k:200,sugar:false,nutri:1,cat:'meal',g:'y'},
+ {key:'面条',n:'面条',k:400,sugar:false,nutri:1,cat:'meal',g:'y'},
+ {key:'面包',n:'面包',k:200,sugar:false,nutri:1,cat:'snack',g:'y'},
+ {key:'苹果',n:'苹果',k:80,sugar:true,nutri:3,cat:'fruit',g:'g'},
+ {key:'香蕉',n:'香蕉',k:90,sugar:true,nutri:3,cat:'fruit',g:'g'},
+ {key:'橙子',n:'橙子',k:80,sugar:true,nutri:3,cat:'fruit',g:'g'},
+ {key:'奶茶',n:'全糖奶茶',k:350,sugar:true,nutri:0,cat:'drink',g:'r'},
+ {key:'可乐',n:'可乐',k:210,sugar:true,nutri:0,cat:'drink',g:'r'},
+ {key:'雪碧',n:'雪碧',k:210,sugar:true,nutri:0,cat:'drink',g:'r'},
+ {key:'果汁',n:'果汁',k:180,sugar:true,nutri:1,cat:'drink',g:'y'},
+ {key:'薯片',n:'薯片',k:300,sugar:false,nutri:0,cat:'snack',g:'r'},
+ {key:'蛋糕',n:'蛋糕',k:300,sugar:true,nutri:0,cat:'snack',g:'r'},
+ {key:'蛋挞',n:'蛋挞',k:300,sugar:true,nutri:0,cat:'snack',g:'r'},
+ {key:'巧克力',n:'巧克力',k:270,sugar:true,nutri:0,cat:'snack',g:'r'},
+ {key:'冰淇淋',n:'冰淇淋',k:250,sugar:true,nutri:0,cat:'snack',g:'r'},
+ {key:'雪糕',n:'雪糕',k:250,sugar:true,nutri:0,cat:'snack',g:'r'},
+ {key:'炸鸡',n:'炸鸡',k:400,sugar:false,nutri:1,cat:'snack',g:'r'},
+ {key:'薯条',n:'薯条',k:400,sugar:false,nutri:1,cat:'snack',g:'r'},
+ {key:'泡面',n:'泡面',k:450,sugar:false,nutri:1,cat:'meal',g:'r'},
+ {key:'方便面',n:'泡面',k:450,sugar:false,nutri:1,cat:'meal',g:'r'},
+ {key:'烧烤',n:'烧烤',k:300,sugar:false,nutri:1,cat:'snack',g:'r'},
+ {key:'坚果',n:'坚果',k:120,sugar:false,nutri:2,cat:'snack',g:'g'},
+ {key:'酸奶',n:'酸奶',k:90,sugar:true,nutri:2,cat:'snack',g:'g'},
+ {key:'饼干',n:'饼干',k:100,sugar:true,nutri:0,cat:'snack',g:'y'},
+ {key:'糖果',n:'糖果',k:100,sugar:true,nutri:0,cat:'snack',g:'r'},
+ {key:'寿司',n:'寿司',k:250,sugar:false,nutri:1,cat:'meal',g:'y'},
+ {key:'饭团',n:'饭团',k:250,sugar:false,nutri:1,cat:'meal',g:'y'}
+];
+function shortGrade(f){var g=buyGrade(f);return g==='green'?'g':(g==='yellow'?'y':'r')}
+function diaryDict(){
+  var d={};
+  DIARY_EXTRA.forEach(function(x){d[x.key]=x});
+  FOODS.forEach(function(f){
+    var short=f.n.replace(/\(.*?\)/g,'').replace(/\s+/g,'');
+    if(short&&!d[short])d[short]={key:short,n:f.n,k:f.k,sugar:!!f.sugar,nutri:f.nutri||0,cat:f.cat||'snack',g:shortGrade(f)};
+  });
+  Object.keys(ALIAS_RAW).forEach(function(k){
+    if(!d[k]){var f=FOODS[ALIAS_RAW[k]];if(f)d[k]={key:k,n:f.n,k:f.k,sugar:!!f.sugar,nutri:f.nutri||0,cat:f.cat||'snack',g:shortGrade(f)}}
+  });
+  return d;
+}
+// 数字词 -> 倍率。只识别明确的数量,没写就按1份
+var CN_NUM={'一':1,'两':2,'二':2,'三':3,'四':4,'五':5,'六':6,'半':0.5};
+function diaryQty(seg){
+  var m=seg.match(/([一两二三四五六半])\s*(杯|个|包|份|块|根|瓶|碗|片|只|串)/);
+  if(m)return CN_NUM[m[1]]||1;
+  m=seg.match(/(\d+)\s*(杯|个|包|份|块|根|瓶|碗|片|只|串)/);
+  if(m)return parseInt(m[1],10)||1;
+  if(/小包|小份|小块|一小/.test(seg))return 0.5;
+  if(/大包|大份|超大/.test(seg))return 1.8;
+  return 1;
+}
+// 纯函数:文字 -> {items:[{n,k,qty,calc,g,sugar,nutri,cat,raw}],unknown:[string]}
+function parseDiaryText(text){
+  var dict=diaryDict();
+  var keys=Object.keys(dict).sort(function(a,b){return b.length-a.length});
+  var segs=(text||'').split(/[、,，;；\n\r]+|\s+(?=[一两二三四五六半\d]|[^\s])/).map(function(s){return s.trim()}).filter(Boolean);
+  var items=[],unknown=[];
+  segs.forEach(function(seg){
+    var hit=null;
+    for(var i=0;i<keys.length;i++){if(seg.indexOf(keys[i])>-1){hit=dict[keys[i]];break}}
+    if(!hit){unknown.push(seg);return}
+    var q=diaryQty(seg);
+    // 命中的名字若自带份量词(如"薯片一小包"本身已是160kcal小包),不再乘数量,避免双重折扣
+    if(/小包|小份|一大包|大包|大份/.test(hit.n))q=1;
+    // 无糖/零度修饰:把含糖饮料降成无糖版(仅当关键词命中"奶茶/可乐"且原判红/黄)
+    var sugar=hit.sugar,nutri=hit.nutri,k=hit.k,g=hit.g,n=hit.n;
+    if(/无糖|零度|代糖/.test(seg)&&hit.cat==='drink'&&hit.sugar){
+      sugar=false;nutri=1;k=15;g='g';n='无糖版';
+    }
+    items.push({n:n,k:k,qty:q,calc:Math.round(k*q),g:g,sugar:sugar,nutri:nutri,cat:hit.cat,raw:seg});
+  });
+  return {items:items,unknown:unknown};
+}
+// 健康度分析:纯函数,输入当天条目,输出等级+依据+建议
+function analyzeMeals(items){
+  if(!items.length)return {score:null,level:'empty',title:'还没记录',detail:'',advice:''};
+  var g={g:0,y:0,r:0},total=0,redNames=[];
+  items.forEach(function(x){
+    g[x.g]=(g[x.g]||0)+1; total+=x.calc||x.k||0;
+    if(x.g==='r')redNames.push(x.n);
+  });
+  var n=items.length,redRatio=g.r/n;
+  var grade = (g.r>=2)?'bad':((g.r===1||g.y>=2)?'mid':'good');
+  var detail='今天记了 '+n+' 样,约 '+total+' kcal:绿灯 '+g.g+' 样 / 黄灯 '+g.y+' 样 / 红灯 '+g.r+' 样。';
+  var title,advice;
+  if(grade==='bad'){
+    title='今天吃得不太健康';
+    advice='红灯有 '+g.r+' 样'+(redNames.length?'('+redNames.slice(0,2).join('、')+')':'')+'。别追悔,明天把其中一样换成绿灯就赢了 —— 比如奶茶点无糖。';
+  }else if(grade==='mid'){
+    title='今天还行,有小地方能改';
+    advice=(g.r===1?'有 1 样红灯,下次换成同类的小份或无糖版。':'黄灯偏多,控制一下份量,别一天吃两样。')+' 大方向没问题,继续。';
+  }else{
+    title='今天吃得很稳';
+    advice='几乎都是绿灯食物。保持这个节奏,偶尔吃顿红灯也不用有负担。';
+  }
+  return {score:Math.round((1-redRatio)*100),level:grade,title:title,detail:detail,advice:advice,g:g,total:total};
+}
+
+function todayMeals(){var k=dkey(Date.now());if(!S.meals[k])S.meals[k]=[];return S.meals[k]}
+// UI:解析输入 -> 存库 -> 渲染。unknown 不丢,列出来让用户选类型
+function parseDiary(){
+  var text=document.getElementById('diaryText').value;
+  if(!text.trim()){toast('写点今天吃的东西,比如「一杯奶茶、两个苹果」');return}
+  var r=parseDiaryText(text),list=todayMeals();
+  r.items.forEach(function(x){
+    list.push({ts:Date.now(),n:x.n,k:x.k,qty:x.qty,calc:x.calc,g:x.g,
+      sugar:x.sugar,nutri:x.nutri,cat:x.cat,raw:x.raw,src:'text'});
+  });
+  document.getElementById('diaryText').value='';
+  save();
+  renderDiary();
+  if(r.unknown.length){
+    var box=document.getElementById('diaryUnknown');
+    box.style.display='block';
+    box.innerHTML='<div class="card" style="border-color:var(--amber)"><h2>这几样没认出来,点一下选个类型</h2>'+
+      r.unknown.map(function(u,i){
+        return '<div class="srow"><div style="flex:1">'+u+'</div>'+
+          '<select id="unk'+i+'" style="width:auto;flex:0 0 150px;padding:6px;font-size:12px">'+
+          EST.map(function(e,j){return '<option value="'+j+'">'+e.t+'</option>'}).join('')+'</select>'+
+          '<button class="btn" style="width:auto;padding:6px 10px;font-size:12px" onclick="resolveUnknown('+i+',\''+u.replace(/'/g,"\\'")+'\')">加上</button></div>';
+      }).join('')+'</div>';
+  } else {
+    document.getElementById('diaryUnknown').style.display='none';
+    document.getElementById('diaryUnknown').innerHTML='';
+  }
+  toast('记下了 '+r.items.length+' 样'+(r.unknown.length?',还有 '+r.unknown.length+' 样待认':''));
+}
+function resolveUnknown(i,raw){
+  var sel=document.getElementById('unk'+i);if(!sel)return;
+  var idx=parseInt(sel.value,10),e=EST[idx]||EST[0],k=e.k[1]||e.k[0];
+  var g=shortGrade({k:k,sugar:e.sugar,nutri:e.nutri});
+  todayMeals().push({ts:Date.now(),n:raw,k:k,qty:1,calc:k,g:g,sugar:e.sugar,nutri:e.nutri,cat:e.cat,raw:raw,src:'manual'});
+  save(); renderDiary();
+  document.getElementById('diaryUnknown').style.display='none';
+  document.getElementById('diaryUnknown').innerHTML='';
+  toast('已按「'+e.t+'」加上');
+}
+function delMeal(i){
+  var list=todayMeals();if(i<0||i>=list.length)return;
+  list.splice(i,1);save();renderDiary();toast('已删掉');
+}
+function renderDiary(){
+  var list=todayMeals(),a=analyzeMeals(list);
+  var box=document.getElementById('diaryResult');
+  var h='';
+  // 健康度结论卡
+  if(a.level==='empty'){
+    h+='<div class="card"><div class="sub">今天还没记。上面写一句就行,睡前补也来得及。</div></div>';
+  }else{
+    var col=a.level==='bad'?'var(--warn)':(a.level==='mid'?'var(--amber)':'var(--ac)');
+    h+='<div class="card" style="border-color:'+col+'"><div class="row"><h2 style="margin-bottom:0">今天吃得健康吗</h2>'+
+       '<span class="tiny" style="color:'+col+'">'+a.score+' 分</span></div>'+
+       '<div style="font-size:15px;font-weight:600;color:'+col+';margin-top:8px">'+a.title+'</div>'+
+       '<div class="sub" style="margin-top:6px">'+a.detail+'</div>'+
+       '<div class="tiny" style="margin-top:10px;color:var(--tx2)">'+a.advice+'</div></div>';
+  }
+  // 条目列表
+  if(list.length){
+    h+='<div class="card"><h2>今天记的 '+list.length+' 样</h2>';
+    list.forEach(function(x,i){
+      var c=x.g==='r'?'var(--warn)':(x.g==='y'?'var(--amber)':'var(--ac)');
+      h+='<div class="srow"><div style="flex:1"><span style="color:'+c+'">●</span> '+x.n+
+         (x.qty!==1?' ×'+x.qty:'')+'<div class="tiny">'+(x.raw||x.src||'')+'</div></div>'+
+         '<div class="kc" style="color:'+c+'">'+(x.calc||x.k)+' kcal</div>'+
+         '<button onclick="delMeal('+i+')">删</button></div>';
+    });
+    h+='</div>';
+  }
+  box.innerHTML=h;
+}
+
 function renderList(){
   var groups=[
     {g:'g',title:'绿灯 · 放心拿',color:'var(--ac)',
@@ -998,19 +1207,23 @@ function renderStats(){
 }
 
 var NAV='<div class="nav"><button class="nb nb-home on" onclick="navTo(\'home\')">首页</button>'+
+  '<button class="nb nb-diary" onclick="navTo(\'diary\')">日记</button>'+
   '<button class="nb nb-list" onclick="navTo(\'list\')">清单</button>'+
   '<button class="nb nb-stats" onclick="navTo(\'stats\')">复盘</button></div>';
 document.getElementById('v-home').insertAdjacentHTML('beforeend',NAV);
 document.querySelector('#v-stats h1').insertAdjacentHTML('afterend',NAV);
 document.querySelector('#v-list h1').insertAdjacentHTML('afterend',NAV);
+document.querySelector('#v-diary h1').insertAdjacentHTML('afterend',NAV);
 document.getElementById('v-result').insertAdjacentHTML('beforeend',
   '<button class="btn ghost" style="margin-top:14px" onclick="go(\'home\')">返回首页</button>');
 function navTo(v){
   document.querySelectorAll('.nb-home').forEach(function(b){b.classList.toggle('on',v==='home')});
+  document.querySelectorAll('.nb-diary').forEach(function(b){b.classList.toggle('on',v==='diary')});
   document.querySelectorAll('.nb-list').forEach(function(b){b.classList.toggle('on',v==='list')});
   document.querySelectorAll('.nb-stats').forEach(function(b){b.classList.toggle('on',v==='stats')});
   if(v==='stats')renderStats();
   if(v==='list')renderList();
+  if(v==='diary')renderDiary();
   go(v); if(v==='home')render();
 }
 
@@ -1029,6 +1242,7 @@ render();
 renderCheckChips();
 renderEstChips();
 renderCheck();
+renderDiary();
 route();
 window.onhashchange=route;
 if('serviceWorker' in navigator){
