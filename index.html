@@ -295,14 +295,19 @@ padding:10px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity
     <button class="btn pri" style="margin-top:14px" onclick="saveSettings()">保存设置</button>
     <div class="sep"></div>
     <h2>AI 分析(可选)</h2>
-    <div class="tiny" style="margin:6px 0 10px">填自己的 DeepSeek API Key,日记页就能一键让 AI 算热量、给判断。密钥只存在这台手机的浏览器里,不会传到别处(只发给 DeepSeek 官方接口)。调用会产生费用,以官方定价为准。</div>
-    <input id="setAiKey" type="password" placeholder="sk-开头,可留空" autocomplete="off">
+    <div class="tiny" style="margin:6px 0 10px">填自己的 API Key,日记页就能一键让 AI 算热量、给判断。密钥只存在这台手机的浏览器里,只发给对应服务商的官方接口。</div>
+    <label class="f">服务商</label>
+    <select id="setAiProvider" onchange="switchAiProvider()">
+      <option value="modelscope">魔搭 ModelScope — 免费(推荐)</option>
+      <option value="deepseek">DeepSeek — 按量付费</option>
+    </select>
+    <input id="setAiKey" type="password" placeholder="粘贴 Access Token,可留空" autocomplete="off" style="margin-top:10px">
     <div class="btn2" style="margin-top:10px">
       <button class="btn" onclick="saveAiKey()">保存 Key</button>
       <button class="btn ghost" onclick="testAiKey()">测试连接</button>
     </div>
     <div class="tiny" id="aiKeyTip" style="margin-top:8px"></div>
-    <div class="tiny" style="margin-top:8px">没有 Key?去 platform.deepseek.com → 注册 → API Keys → 创建并复制。Key 只显示一次,当场存好。</div>
+    <div class="tiny" id="aiKeyGuide" style="margin-top:8px"></div>
     <div class="sep"></div>
     <button class="btn ghost" onclick="exportData()">导出数据(JSON)</button>
     <button class="btn ghost" style="margin-top:10px" onclick="wipe()">清空所有记录</button>
@@ -706,35 +711,59 @@ function saveSettings(){
   if(!isNaN(sv)&&sv>0)S.settings.servingKcal=sv;
   save(); render(); toast('已保存');
 }
-// AI Key 只存本机,单独保存,不进入导出的默认配置提示
-function saveAiKey(){
-  var v=(document.getElementById('setAiKey').value||'').trim();
-  S.settings.aiKey=v; save();
-  document.getElementById('setAiKey').value=v;
-  document.getElementById('aiKeyTip').textContent=v?'已保存(本机) · '+v.slice(0,6)+'…'+v.slice(-4):'已清空';
-  toast(v?'Key 已保存':'Key 已清空');
-}
-function aiHeaders(){return {'Content-Type':'application/json','Authorization':'Bearer '+S.settings.aiKey}}
+// 两家 AI 服务商配置。端点与模型名均按官方文档核实(2026-11)
+var AI_CFG={
+  modelscope:{name:'魔搭',url:'https://api-inference.modelscope.cn/v1/chat/completions',
+    model:'Qwen/Qwen3.5-35B-A3B',
+    guide:'免费。去 modelscope.cn/my/myaccesstoken 拿 SDK Token(需绑定阿里云账号并实名认证);每日调用有额度限制,动态。'},
+  deepseek:{name:'DeepSeek',url:'https://api.deepseek.com/chat/completions',
+    model:'deepseek-flash',
+    guide:'按量付费。去 platform.deepseek.com → API Keys 创建并复制(只显示一次);余额不足需充值。'}
+};
+function aiProvider(){return S.settings.aiProvider==='deepseek'?'deepseek':'modelscope'}
+function aiCfg(){return AI_CFG[aiProvider()]}
+function aiKey(){return (S.settings.aiKeys&&S.settings.aiKeys[aiProvider()])||''}
+function aiHeaders(){return {'Content-Type':'application/json','Authorization':'Bearer '+aiKey()}}
+function maskKey(v){return v?v.slice(0,6)+'…'+v.slice(-4):'无'}
 function aiErrorText(status){
-  if(status===401)return 'Key 不正确或已失效,去 DeepSeek 控制台重新复制';
-  if(status===402)return '余额不足,去 DeepSeek 控制台充值(通常几块钱能用很久)';
-  if(status===429)return '调用太频繁,等一会儿再试';
-  if(status>=500)return 'DeepSeek 服务暂时不可用,稍后重试';
+  var n=aiProvider()==='modelscope'?'魔搭':'DeepSeek';
+  if(status===401)return 'Key 不正确或已失效,去'+n+'控制台重新复制';
+  if(status===402)return '余额不足/额度用完,去'+n+'控制台查看';
+  if(status===429)return '调用太频繁或今日额度用完,等一会儿或明天再试';
+  if(status>=500)return n+'服务暂时不可用,稍后重试';
   return '请求失败(HTTP '+status+')';
 }
+function renderAiSettings(){
+  var p=aiProvider();
+  var sel=document.getElementById('setAiProvider');if(sel)sel.value=p;
+  var inp=document.getElementById('setAiKey');if(inp)inp.value=aiKey();
+  var tip=document.getElementById('aiKeyTip');if(tip)tip.textContent=aiKey()?'已保存(本机) · '+maskKey(aiKey()):'未配置,AI 分析不可用';
+  var g=document.getElementById('aiKeyGuide');if(g)g.textContent=aiCfg().guide;
+}
+function switchAiProvider(){
+  var sel=document.getElementById('setAiProvider');
+  S.settings.aiProvider=sel.value==='deepseek'?'deepseek':'modelscope';
+  save();renderAiSettings();toast('已切到 '+aiCfg().name);
+}
+function saveAiKey(){
+  var v=(document.getElementById('setAiKey').value||'').trim();
+  if(!S.settings.aiKeys||typeof S.settings.aiKeys!=='object')S.settings.aiKeys={};
+  S.settings.aiKeys[aiProvider()]=v; save();
+  renderAiSettings();toast(v?aiCfg().name+' Key 已保存':'Key 已清空');
+}
 function testAiKey(){
-  var k=(S.settings.aiKey||'').trim();
+  var k=aiKey();
   if(!k){toast('先填 Key 并保存');return}
   var tip=document.getElementById('aiKeyTip');tip.textContent='正在测试…';
-  fetch('https://api.deepseek.com/chat/completions',{method:'POST',headers:aiHeaders(),
-    body:JSON.stringify({model:'deepseek-flash',messages:[{role:'user',content:'回复OK两个字'}],stream:false,max_tokens:10})})
+  fetch(aiCfg().url,{method:'POST',headers:aiHeaders(),
+    body:JSON.stringify({model:aiCfg().model,messages:[{role:'user',content:'回复OK两个字'}],stream:false,max_tokens:10})})
   .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
-  .then(function(j){tip.textContent='连接成功 ✓ 模型:'+((j.model)||'deepseek-flash')})
+  .then(function(j){tip.textContent='连接成功 ✓ 模型:'+((j.model)||aiCfg().model)})
   .catch(function(e){tip.textContent='失败:'+(aiErrorText(parseInt((e.message||'').replace(/\D/g,''),10))||e.message||'网络错误')});
 }
 function exportData(){
   var copy=JSON.parse(JSON.stringify(S));
-  if(copy.settings)delete copy.settings.aiKey;   // 密钥不进导出文件
+  if(copy.settings){delete copy.settings.aiKey;delete copy.settings.aiKeys}  // 密钥不进导出文件
   var b=new Blob([JSON.stringify(copy,null,2)],{type:'application/json'});
   var a=document.createElement('a');a.href=URL.createObjectURL(b);
   a.download='管住嘴数据.json';a.click();toast('已导出');
@@ -1204,15 +1233,15 @@ function parseAIJson(text){
   try{return JSON.parse(s.slice(a,b+1))}catch(e){return null}
 }
 function aiAnalyze(){
-  var key=(S.settings.aiKey||'').trim();
+  var key=aiKey();
   var list=todayMeals(),status=document.getElementById('aiStatus');
   if(!list.length){toast('先记点今天吃的东西');return}
-  if(!key){status.innerHTML='<span style="color:var(--warn)">还没配 Key。去「复盘 → 设置 → AI 分析」填自己的 DeepSeek Key,或用下面的复制方式。</span>';return}
+  if(!key){status.innerHTML='<span style="color:var(--warn)">还没配 Key。去「复盘 → 设置 → AI 分析」填 '+aiCfg().name+' 的 Key,或用下面的复制方式。</span>';return}
   var btn=document.getElementById('aiBtn');btn.disabled=true;btn.textContent='AI 正在分析…';
-  status.textContent='正在请求 DeepSeek（通常几秒）…';
+  status.textContent='正在请求 '+aiCfg().name+'（通常几秒）…';
   document.getElementById('aiResult').innerHTML='';
-  fetch('https://api.deepseek.com/chat/completions',{method:'POST',headers:aiHeaders(),
-    body:JSON.stringify({model:'deepseek-flash',messages:[{role:'user',content:buildAIPrompt(list)}],stream:false,max_tokens:600})})
+  fetch(aiCfg().url,{method:'POST',headers:aiHeaders(),
+    body:JSON.stringify({model:aiCfg().model,messages:[{role:'user',content:buildAIPrompt(list)}],stream:false,max_tokens:600})})
   .then(function(r){
     if(!r.ok)return r.text().then(function(t){throw new Error('HTTP '+r.status+' '+t.slice(0,120))});
     return r.json();
@@ -1235,7 +1264,7 @@ function aiAnalyze(){
     var col=data.level==='bad'?'var(--warn)':(data.level==='mid'?'var(--amber)':'var(--ac)');
     document.getElementById('aiResult').innerHTML=
       '<div class="card" style="border-color:'+col+';margin-top:10px">'+
-        '<div class="row"><h2 style="margin-bottom:0">AI 分析结果</h2><span class="tiny">已校正 '+changed+' 项 · 共约 '+total+' kcal</span></div>'+
+        '<div class="row"><h2 style="margin-bottom:0">AI 分析结果</h2><span class="tiny">'+aiCfg().name+' · 已校正 '+changed+' 项 · 约 '+total+' kcal</span></div>'+
         '<div style="font-size:14px;font-weight:600;color:'+col+';margin-top:8px">'+(data.title||'分析完成')+'</div>'+
         '<div class="sub" style="margin-top:6px">'+(data.advice||'')+'</div>'+
         '<div class="tiny" style="margin-top:10px;color:var(--tx3)">热量已写回上面的条目(标为「精确」),复盘也会跟着更新。AI 估的仍是估算,包装营养表最准。</div>'+
@@ -1389,9 +1418,7 @@ function renderStats(){
   }
   document.getElementById('setQuota').value=S.settings.dailyQuota;
   document.getElementById('setWeight').value=S.settings.weightKg;
-  document.getElementById('setAiKey').value=S.settings.aiKey||'';
-  document.getElementById('aiKeyTip').textContent=S.settings.aiKey
-    ? '已保存(本机) · '+S.settings.aiKey.slice(0,6)+'…'+S.settings.aiKey.slice(-4) : '未配置,AI 分析不可用';
+  renderAiSettings();
   document.getElementById('setServing').value=S.settings.servingKcal;
 }
 
@@ -1432,6 +1459,7 @@ renderCheckChips();
 renderEstChips();
 renderCheck();
 renderDiary();
+renderAiSettings();
 route();
 window.onhashchange=route;
 if('serviceWorker' in navigator){
